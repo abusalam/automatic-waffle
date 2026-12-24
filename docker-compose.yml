@@ -1,0 +1,11 @@
+services:
+  asterisk:
+    image: andrius/asterisk:latest
+    container_name: asterisk-ai-lab
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config/modules.conf:/etc/asterisk/modules.conf:ro
+      - ./config/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./config/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./config/extensions.conf:/etc/asterisk/extensions.conf:ro
