@@ -25,6 +25,18 @@ const state = {
   callTimer: null,
   outboundTarget: null,
   shouldHandoff: false,
+  modelSettings: null,
+  openrouterModelsLoaded: false,
+  callContextId: null,
+  aiCallId: null,
+  aiCallFinishedAt: 0,
+  aiCallSessionActive: false,
+  aiCallCompleted: false,
+  liveAIDebugLoading: false,
+  liveAIDebugSignature: "",
+  defaultCallContext: "",
+  defaultCallContextLoaded: false,
+  callContextEdited: false,
 };
 
 function createSessionDescriptionHandler(session, options) {
@@ -47,8 +59,9 @@ app.innerHTML = `
       <div class="nav-label">WORKSPACE</div>
       <button class="nav-item active" data-view="dialer"><span class="nav-icon">◉</span>Phone desk</button>
       <button class="nav-item" data-view="recordings"><span class="nav-icon">▤</span>Call recordings<span class="nav-count" id="recording-count">0</span></button>
+      <button class="nav-item" data-view="models"><span class="nav-icon">⚙</span>AI models</button>
       <div class="sidebar-bottom">
-        <div class="sidebar-note"><span class="secure-dot"></span><span><strong>Private by design</strong><small>Calls stay on your network</small></span></div>
+        <div class="sidebar-note"><span class="secure-dot"></span><span><strong>Local-first</strong><small>AI provider may be external</small></span></div>
         <button class="logout-button" id="logout-button">Sign out</button>
       </div>
     </aside>
@@ -81,6 +94,11 @@ app.innerHTML = `
                 <button type="button" data-key="7">7<small>PQRS</small></button><button type="button" data-key="8">8<small>TUV</small></button><button type="button" data-key="9">9<small>WXYZ</small></button>
                 <button type="button" data-key="*">*</button><button type="button" data-key="0">0<small>+</small></button><button type="button" data-key="#">#</button>
               </div>
+              <div class="ai-call-context">
+                <label for="ai-call-context">Context for the AI (optional)</label>
+                <textarea id="ai-call-context" maxlength="4000" rows="3" placeholder="Add brief instructions or customer context for this call"></textarea>
+                <small>Used only for this call. If OpenRouter is selected, this context is sent to that provider.</small>
+              </div>
               <div class="call-actions"><button class="call-button" id="call-button" type="submit"><span>↗</span>Connect phone first</button><button class="hangup-button" id="hangup-button" type="button" aria-label="End call" disabled>×</button></div>
             </form>
             <div class="call-message" id="call-message" role="status" aria-live="polite">Connect your browser phone to enable calling.</div>
@@ -98,6 +116,10 @@ app.innerHTML = `
             <small>Calls handed to the AI assistant do not need a microphone.</small>
           </div>
           <div class="call-controls hidden" id="active-call-controls"><span class="active-call-indicator"></span><span id="active-call-label">Call in progress</span><span class="call-duration" id="call-duration">00:00</span><button id="mute-button" class="mute-button">Mute mic</button></div>
+          <article class="card ai-live-card">
+            <div class="card-heading"><div><span class="section-kicker">LIVE DEBUG</span><h2>AI model interaction</h2></div><span class="transcript-state" id="live-ai-status">Waiting for an AI call</span></div>
+            <div class="ai-turn-list" id="live-ai-turns"><p class="ai-log-empty">Prompts and replies will appear here during AI calls.</p></div>
+          </article>
         </div>
 
         <div class="records-column" id="records-column">
@@ -114,6 +136,10 @@ app.innerHTML = `
               <audio id="recording-audio" controls preload="none"></audio>
               <div class="transcript-divider"><span>TRANSCRIPT</span><span class="transcript-state" id="transcript-state">Waiting</span></div>
               <div class="transcript-text" id="transcript-text">Transcript is being prepared after the call.</div>
+              <div class="ai-debug-section">
+                <div class="transcript-divider"><span>AI PROMPTS &amp; RESPONSES</span><span class="transcript-state" id="ai-log-status">Not loaded</span></div>
+                <div class="ai-turn-list" id="ai-turn-list"></div>
+              </div>
             </div>
           </article>
         </div>
@@ -122,7 +148,83 @@ app.innerHTML = `
       <section class="recordings-page hidden" id="recordings-view">
         <div class="records-page-column" id="records-page-column"></div>
       </section>
-      <footer class="footer"><span>VOICE DESK <span class="footer-dot">·</span> LOCAL &amp; PRIVATE</span><span>English + हिंदी <span class="footer-dot">·</span> CPU powered</span></footer>
+      <section class="models-page hidden" id="models-view">
+        <div class="models-intro">
+          <span class="section-kicker">LOCAL + FREE-TIER PROVIDERS</span>
+          <p>Choose the language, transcription, and voice models used by the phone assistant.</p>
+          <small>OpenRouter sends caller transcripts to its service. Free model availability and terms can change.</small>
+        </div>
+        <form id="model-settings-form" class="models-grid">
+          <article class="card model-card">
+            <div class="card-heading"><div><span class="section-kicker">LANGUAGE MODEL</span><h2>Assistant brain</h2></div></div>
+            <label for="llm-provider">Provider</label>
+            <select id="llm-provider">
+              <option value="ollama">Local Ollama (CPU)</option>
+              <option value="openrouter">OpenRouter (free models)</option>
+            </select>
+            <div id="ollama-model-section">
+              <label for="ollama-model">Installed local model</label>
+              <select id="ollama-model"></select>
+              <div class="model-download-row">
+                <input id="ollama-pull-name" autocomplete="off" placeholder="Model name, e.g. qwen3:0.6b">
+                <button type="button" class="secondary-button" id="ollama-pull-button">Download</button>
+              </div>
+            </div>
+            <div id="openrouter-model-section" class="hidden">
+              <label for="openrouter-key">OpenRouter API key</label>
+              <input id="openrouter-key" type="password" autocomplete="new-password" placeholder="Paste key to add or replace">
+              <small id="openrouter-key-status" class="model-help">The key is encrypted and stored locally.</small>
+              <label class="model-checkbox"><input id="openrouter-clear-key" type="checkbox"> Remove saved key</label>
+              <label for="openrouter-model">Free model</label>
+              <select id="openrouter-model"></select>
+              <button type="button" class="text-button" id="openrouter-refresh">Refresh free models</button>
+            </div>
+            <div class="model-job" id="ollama-job-status" role="status"></div>
+          </article>
+
+          <article class="card model-card">
+            <div class="card-heading"><div><span class="section-kicker">SPEECH RECOGNITION</span><h2>Whisper · CPU</h2></div></div>
+            <label for="whisper-model">Transcription model</label>
+            <select id="whisper-model"></select>
+            <p class="model-help">Larger models can improve recognition but use more memory and CPU.</p>
+            <button type="button" class="secondary-button" id="whisper-download-button">Download selected model</button>
+            <div class="model-job" id="whisper-job-status" role="status"></div>
+          </article>
+
+          <article class="card model-card">
+            <div class="card-heading"><div><span class="section-kicker">RESPONSE LANGUAGES</span><h2>Assistant languages</h2></div></div>
+            <label class="model-checkbox"><input id="language-en-enabled" type="checkbox" checked> English</label>
+            <label class="model-checkbox"><input id="language-hi-enabled" type="checkbox" checked> Hindi</label>
+            <p class="model-help">Caller speech is still transcribed. With one language enabled, the assistant replies only in that language. Keep at least one enabled.</p>
+          </article>
+
+          <article class="card model-card">
+            <div class="card-heading"><div><span class="section-kicker">SPEECH OUTPUT</span><h2>Piper voices · CPU</h2></div></div>
+            <label for="voice-en">English voice</label>
+            <div class="voice-row"><select id="voice-en"></select><button type="button" class="secondary-button" data-download-voice="en">Download</button></div>
+            <label for="voice-hi">Hindi voice</label>
+            <div class="voice-row"><select id="voice-hi"></select><button type="button" class="secondary-button" data-download-voice="hi">Download</button></div>
+            <div class="model-job" id="voice-job-status" role="status"></div>
+          </article>
+
+          <article class="card model-card default-context-card">
+            <div class="card-heading"><div><span class="section-kicker">CALL CONTEXT</span><h2>Default AI context</h2></div></div>
+            <label for="default-ai-context">Optional context for new calls</label>
+            <textarea id="default-ai-context" maxlength="4000" rows="4"></textarea>
+            <p class="model-help">This pre-fills the phone desk context field. You can edit it for one call without changing this default.</p>
+            <div class="default-context-actions">
+              <button type="button" class="secondary-button" id="save-default-context">Save default context</button>
+              <span id="default-context-status" role="status"></span>
+            </div>
+          </article>
+
+          <div class="model-save-row">
+            <button type="submit" class="save-model-button">Save model settings</button>
+            <span id="model-save-status" role="status"></span>
+          </div>
+        </form>
+      </section>
+      <footer class="footer"><span>VOICE DESK <span class="footer-dot">·</span> LOCAL-FIRST AI</span><span>English + हिंदी <span class="footer-dot">·</span> CPU powered</span></footer>
     </main>
   </div>
   <audio id="remote-audio" autoplay playsinline></audio>
@@ -195,13 +297,26 @@ function showLogin() {
 function clearSession() {
   void disconnectPhone();
   state.token = null;
+  state.aiCallId = null;
+  state.aiCallFinishedAt = 0;
+  state.aiCallSessionActive = false;
+  state.aiCallCompleted = false;
+  state.liveAIDebugLoading = false;
+  state.liveAIDebugSignature = "";
   sessionStorage.removeItem(tokenKey);
   sessionStorage.removeItem("sip-password");
+  state.defaultCallContext = "";
+  state.defaultCallContextLoaded = false;
+  state.callContextEdited = false;
+  $("#ai-call-context").value = "";
+  $("#default-ai-context").value = "";
   state.recordings = [];
   state.selectedId = null;
   if (state.recordingUrl) URL.revokeObjectURL(state.recordingUrl);
   state.recordingUrl = null;
   $("#recording-audio").removeAttribute("src");
+  $("#live-ai-status").textContent = "Waiting for an AI call";
+  $("#live-ai-turns").replaceChildren();
   renderRecordings();
   showEmptyTranscript();
   showLogin();
@@ -227,7 +342,7 @@ async function signIn(event) {
     state.token = result.token;
     sessionStorage.setItem(tokenKey, state.token);
     $("#login-modal").classList.add("hidden");
-    await loadRecordings();
+    await Promise.all([loadDefaultCallContext(), loadRecordings()]);
   } catch (reason) {
     error.textContent = reason.message;
   } finally {
@@ -290,7 +405,14 @@ function addSessionListeners(session) {
         setMessage("Connected. Your call is being recorded.", false);
       }
     } else if (newState === SessionState.Terminated) {
+      const hadCallContext = Boolean(state.callContextId);
+      if (state.aiCallId) state.aiCallFinishedAt = Date.now();
       resetCall();
+      if (hadCallContext) {
+        $("#ai-call-context").value = state.defaultCallContext;
+        state.callContextEdited = false;
+      }
+      void loadLiveAIDebug(true);
       loadRecordings();
       setMessage("Call ended. The recording and transcript will appear shortly.");
     }
@@ -318,7 +440,9 @@ function resetCall() {
   state.session = null;
   state.outboundTarget = null;
   state.shouldHandoff = false;
+  state.callContextId = null;
   state.muted = false;
+  $("#ai-call-context").disabled = false;
   $("#active-call-controls").classList.add("hidden");
   $("#incoming-call").classList.add("hidden");
   $("#hangup-button").disabled = true;
@@ -413,8 +537,27 @@ async function placeCall(event) {
   }
 
   try {
+    if (!state.defaultCallContextLoaded) await loadDefaultCallContext();
     const requiresMicrophone = number === "1999" || number === "2000";
+    const prompt = number === "1999" ? "" : $("#ai-call-context").value.trim();
+    const aiCallId = number === "1999" ? null : crypto.randomUUID();
+    const callContextId = prompt ? aiCallId : null;
+    state.aiCallId = aiCallId;
+    state.callContextId = callContextId;
+    state.aiCallFinishedAt = 0;
+    state.aiCallSessionActive = false;
+    state.aiCallCompleted = false;
+    state.liveAIDebugSignature = "";
+    $("#live-ai-turns").replaceChildren();
+    $("#live-ai-status").textContent = aiCallId ? "Waiting for AI to connect" : "Not an AI call";
+    if (callContextId && prompt) {
+      await api("/api/call-context", {
+        method: "POST",
+        body: JSON.stringify({ context_id: callContextId, prompt }),
+      });
+    }
     const session = new Inviter(state.userAgent, target, {
+      extraHeaders: aiCallId ? [`X-AI-Context-ID: ${aiCallId}`] : [],
       sessionDescriptionHandlerOptions: {
         constraints: { audio: requiresMicrophone, video: false },
       },
@@ -423,12 +566,18 @@ async function placeCall(event) {
     state.session = session;
     state.outboundTarget = number;
     state.shouldHandoff = number !== "1999" && number !== "2000";
+    $("#ai-call-context").disabled = Boolean(callContextId);
     addSessionListeners(session);
     $("#hangup-button").disabled = false;
-    setMessage(`Calling extension ${number}…`);
+    setMessage(callContextId
+      ? `Calling extension ${number} with AI context…`
+      : `Calling extension ${number}…`);
+    if (aiCallId) void loadLiveAIDebug(true);
     await session.invite();
   } catch (error) {
+    if (state.aiCallId) state.aiCallFinishedAt = Date.now();
     resetCall();
+    void loadLiveAIDebug(true);
     setMessage(callErrorMessage(error, "Could not start the call."), true);
   }
 }
@@ -597,6 +746,200 @@ async function loadRecordings() {
   }
 }
 
+function fillModelSelect(selector, entries, selected, labelForEntry) {
+  const select = $(selector);
+  const currentValue = select.value;
+  select.replaceChildren(...entries.map((entry) => {
+    const option = document.createElement("option");
+    option.value = entry.value;
+    option.textContent = labelForEntry(entry);
+    return option;
+  }));
+  select.value = entries.some((entry) => entry.value === currentValue)
+    ? currentValue
+    : selected;
+}
+
+function renderModelJob(selector, job) {
+  const element = $(selector);
+  element.textContent = job?.message || "";
+  element.classList.toggle("job-error", job?.status === "failed");
+  element.classList.toggle("job-running", job?.status === "running");
+}
+
+async function loadDefaultCallContext() {
+  if (!state.token || state.defaultCallContextLoaded) return;
+  try {
+    const response = await api("/api/call-context/default");
+    const result = await response.json();
+    state.defaultCallContext = result.default_context;
+    state.defaultCallContextLoaded = true;
+    $("#default-ai-context").value = state.defaultCallContext;
+    if (!state.callContextEdited) $("#ai-call-context").value = state.defaultCallContext;
+  } catch (error) {
+    $("#default-context-status").textContent = error.message;
+  }
+}
+
+function setModelProviderView() {
+  const useOpenRouter = $("#llm-provider").value === "openrouter";
+  $("#ollama-model-section").classList.toggle("hidden", useOpenRouter);
+  $("#openrouter-model-section").classList.toggle("hidden", !useOpenRouter);
+  if (useOpenRouter && !state.openrouterModelsLoaded) loadOpenRouterModels();
+}
+
+async function loadModelSettings() {
+  if (!state.token) return;
+  try {
+    const response = await api("/api/models/settings");
+    const data = await response.json();
+    const initializing = !state.modelSettings;
+    const settings = data.settings;
+    const ollamaModels = data.ollama_models.map((model) => ({
+      value: model.name,
+      label: `${model.name} · ${(model.size / (1024 ** 3)).toFixed(1)} GB`,
+    }));
+    fillModelSelect(
+      "#ollama-model",
+      ollamaModels,
+      initializing ? settings.ollama_model : $("#ollama-model").value,
+      (model) => model.label,
+    );
+    fillModelSelect(
+      "#whisper-model",
+      data.whisper_models.map((model) => ({
+        value: model.name,
+        label: `${model.name}${model.installed ? " · downloaded" : " · download required"}`,
+      })),
+      initializing ? settings.whisper_model : $("#whisper-model").value,
+      (model) => model.label,
+    );
+    for (const language of ["en", "hi"]) {
+      fillModelSelect(
+        `#voice-${language}`,
+        data.voices[language].map((voice) => ({
+          value: voice.id,
+          label: `${voice.id}${voice.installed ? " · downloaded" : " · download required"}`,
+        })),
+        initializing ? settings[`voice_${language}`] : $(`#voice-${language}`).value,
+        (voice) => voice.label,
+      );
+    }
+    if (initializing) {
+      $("#llm-provider").value = settings.llm_provider;
+      $("#language-en-enabled").checked = settings.language_en_enabled;
+      $("#language-hi-enabled").checked = settings.language_hi_enabled;
+      state.modelSettings = settings;
+    } else {
+      state.modelSettings = settings;
+    }
+    $("#openrouter-key-status").textContent = settings.openrouter_api_key_configured
+      ? "An API key is saved encrypted on this server. Leave blank to keep it."
+      : "No API key saved. Add your OpenRouter key to use this provider.";
+    renderModelJob("#ollama-job-status", data.jobs[`ollama:${$("#ollama-pull-name").value}`]);
+    renderModelJob("#whisper-job-status", data.jobs[`whisper:${$("#whisper-model").value}`]);
+    const voiceLanguage = $("#voice-en").value;
+    const voiceJob = data.jobs[`voice:${voiceLanguage}`] || data.jobs[`voice:${$("#voice-hi").value}`];
+    renderModelJob("#voice-job-status", voiceJob);
+    setModelProviderView();
+  } catch (error) {
+    if (state.token) $("#model-save-status").textContent = error.message;
+  }
+}
+
+async function loadOpenRouterModels() {
+  try {
+    const response = await api("/api/models/openrouter/free");
+    const result = await response.json();
+    const savedModel = state.modelSettings?.openrouter_model || "";
+    fillModelSelect(
+      "#openrouter-model",
+      result.models.map((model) => ({ value: model.id, label: model.name })),
+      savedModel,
+      (model) => model.label,
+    );
+    state.openrouterModelsLoaded = true;
+    if (!result.models.length) {
+      $("#model-save-status").textContent = "No free OpenRouter models are currently listed.";
+    }
+  } catch (error) {
+    $("#model-save-status").textContent = error.message;
+  }
+}
+
+async function saveModelSettings(event) {
+  event.preventDefault();
+  const status = $("#model-save-status");
+  status.textContent = "Saving settings…";
+  const payload = {
+    llm_provider: $("#llm-provider").value,
+    ollama_model: $("#ollama-model").value,
+    openrouter_model: $("#openrouter-model").value,
+    openrouter_api_key: $("#openrouter-key").value.trim(),
+    clear_openrouter_api_key: $("#openrouter-clear-key").checked,
+    whisper_model: $("#whisper-model").value,
+    voice_en: $("#voice-en").value,
+    voice_hi: $("#voice-hi").value,
+    language_en_enabled: $("#language-en-enabled").checked,
+    language_hi_enabled: $("#language-hi-enabled").checked,
+  };
+  try {
+    const response = await api("/api/models/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    state.modelSettings = result.settings;
+    $("#openrouter-key").value = "";
+    $("#openrouter-clear-key").checked = false;
+    status.textContent = "Saved. Model changes apply to new speech turns.";
+    await loadModelSettings();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+async function saveDefaultCallContext() {
+  const button = $("#save-default-context");
+  const status = $("#default-context-status");
+  button.disabled = true;
+  status.textContent = "Saving…";
+  try {
+    const response = await api("/api/call-context/default", {
+      method: "PUT",
+      body: JSON.stringify({ default_context: $("#default-ai-context").value }),
+    });
+    const result = await response.json();
+    state.defaultCallContext = result.default_context;
+    state.defaultCallContextLoaded = true;
+    if (!state.callContextEdited) $("#ai-call-context").value = state.defaultCallContext;
+    status.textContent = "Saved. New calls will use this default.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function startModelDownload(path, model) {
+  const status = $("#model-save-status");
+  if (!model) {
+    status.textContent = "Select or enter a model before starting a download.";
+    return;
+  }
+  status.textContent = `Starting download for ${model}…`;
+  try {
+    await api(path, {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    });
+    await loadModelSettings();
+    status.textContent = `Downloading ${model}…`;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
 function showEmptyTranscript() {
   $(".transcript-empty").classList.remove("hidden");
   $("#transcript-content").classList.add("hidden");
@@ -606,6 +949,126 @@ async function selectRecording(id) {
   state.selectedId = id;
   renderRecordings();
   await renderSelectedRecording();
+}
+
+function appendAIDebugTurns(list, turns) {
+  for (const turn of turns) {
+    const article = document.createElement("article");
+    article.className = "ai-turn";
+    const heading = document.createElement("strong");
+    heading.className = "ai-turn-heading";
+    heading.textContent = `Turn ${turn.turn_index} · ${formatDate(turn.created_at)}`;
+
+    const prompt = document.createElement("details");
+    prompt.className = "ai-prompt-details";
+    const summary = document.createElement("summary");
+    summary.textContent = `Prompt sent to model (${turn.messages.length} messages)`;
+    prompt.append(summary);
+    for (const message of turn.messages) {
+      const messageElement = document.createElement("div");
+      messageElement.className = "ai-prompt-message";
+      const role = document.createElement("strong");
+      role.textContent = message.role;
+      const content = document.createElement("pre");
+      content.textContent = message.content;
+      messageElement.append(role, content);
+      prompt.append(messageElement);
+    }
+
+    const responseLabel = document.createElement("strong");
+    responseLabel.className = "ai-response-label";
+    responseLabel.textContent = turn.status === "failed" ? "Model request failed" : "Assistant response";
+    const responseText = document.createElement("pre");
+    responseText.className = "ai-response-text";
+    responseText.textContent = turn.status === "pending"
+      ? "Waiting for model response…"
+      : turn.status === "failed"
+        ? turn.error || "The model request failed."
+        : turn.response;
+    article.append(heading, prompt, responseLabel, responseText);
+    list.append(article);
+  }
+}
+
+async function renderAIDebugLog(recordingId) {
+  const list = $("#ai-turn-list");
+  const status = $("#ai-log-status");
+  list.replaceChildren();
+  status.textContent = "Loading";
+  try {
+    const response = await api(`/api/recordings/${encodeURIComponent(recordingId)}/ai-log`);
+    const result = await response.json();
+    if (state.selectedId !== recordingId) return;
+    if (!result.turns.length) {
+      status.textContent = "No AI turns";
+      const empty = document.createElement("p");
+      empty.className = "ai-log-empty";
+      empty.textContent = "No AI prompt or response was recorded for this call.";
+      list.append(empty);
+      return;
+    }
+
+    status.textContent = `${result.turns.length} ${result.turns.length === 1 ? "turn" : "turns"}`;
+    appendAIDebugTurns(list, result.turns);
+  } catch (error) {
+    if (state.selectedId !== recordingId) return;
+    status.textContent = "Unavailable";
+    const failure = document.createElement("p");
+    failure.className = "ai-log-empty";
+    failure.textContent = `Could not load AI debug history: ${error.message}`;
+    list.append(failure);
+  }
+}
+
+async function loadLiveAIDebug(force = false) {
+  const callId = state.aiCallId;
+  if (!callId || state.liveAIDebugLoading) return;
+  const inGracePeriod = state.aiCallFinishedAt > 0 &&
+    Date.now() - state.aiCallFinishedAt < 15000;
+  if (!force && state.aiCallCompleted) return;
+  if (!force && !state.session && !state.aiCallSessionActive && !inGracePeriod) {
+    if (state.aiCallFinishedAt > 0) {
+      $("#live-ai-status").textContent = "No AI interaction recorded";
+    }
+    return;
+  }
+
+  state.liveAIDebugLoading = true;
+  try {
+    const response = await api(`/api/recordings/${encodeURIComponent(callId)}/ai-log`);
+    const result = await response.json();
+    if (state.aiCallId !== callId) return;
+    state.aiCallSessionActive = result.call_status === "active";
+    state.aiCallCompleted = result.call_status === "completed";
+    const signature = JSON.stringify(result.turns);
+    if (signature !== state.liveAIDebugSignature) {
+      state.liveAIDebugSignature = signature;
+      const list = $("#live-ai-turns");
+      list.replaceChildren();
+      if (result.turns.length) {
+        appendAIDebugTurns(list, result.turns);
+      } else {
+        const empty = document.createElement("p");
+        empty.className = "ai-log-empty";
+        empty.textContent = "Waiting for the first model request…";
+        list.append(empty);
+      }
+    }
+    if (state.aiCallCompleted) {
+      $("#live-ai-status").textContent = `Call finished · ${result.turns.length} turns`;
+    } else if (result.turns.some((turn) => turn.status === "pending")) {
+      $("#live-ai-status").textContent = "Waiting for model response";
+    } else if (result.call_status === "active") {
+      $("#live-ai-status").textContent = "AI connected · waiting for caller";
+    } else {
+      $("#live-ai-status").textContent = "Waiting for AI to connect";
+    }
+  } catch (error) {
+    if (state.aiCallId !== callId) return;
+    $("#live-ai-status").textContent = `Debug feed unavailable: ${error.message}`;
+  } finally {
+    state.liveAIDebugLoading = false;
+  }
 }
 
 async function renderSelectedRecording(loadAudio = true) {
@@ -631,6 +1094,10 @@ async function renderSelectedRecording(loadAudio = true) {
         ? recording.error || "This recording could not be transcribed."
         : "Transcript is being prepared after the call.");
 
+  if (loadAudio) {
+    await renderAIDebugLog(recording.id);
+    if (state.selectedId !== recording.id) return;
+  }
   if (!loadAudio) return;
 
   try {
@@ -655,22 +1122,54 @@ async function renderSelectedRecording(loadAudio = true) {
 
 function switchView(view) {
   const isRecordings = view === "recordings";
-  $("#dialer-view").classList.toggle("hidden", isRecordings);
+  const isModels = view === "models";
+  const isDialer = !isRecordings && !isModels;
+  $("#dialer-view").classList.toggle("hidden", !isDialer);
   $("#recordings-view").classList.toggle("hidden", !isRecordings);
-  $("#breadcrumb-current").textContent = isRecordings ? "CALL RECORDINGS" : "PHONE DESK";
-  $("#page-title").textContent = isRecordings ? "Call recordings" : "Phone desk";
+  $("#models-view").classList.toggle("hidden", !isModels);
+  $("#breadcrumb-current").textContent = isRecordings
+    ? "CALL RECORDINGS"
+    : isModels ? "AI MODELS" : "PHONE DESK";
+  $("#page-title").textContent = isRecordings
+    ? "Call recordings"
+    : isModels ? "AI model settings" : "Phone desk";
   $("#page-subtitle").textContent = isRecordings
     ? "Listen back and review your call transcripts."
-    : "A quiet, secure place to make and review calls.";
+    : isModels
+      ? "Choose local CPU models or free OpenRouter language models."
+      : "A quiet, secure place to make and review calls.";
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("active", item.dataset.view === view);
   });
   if (isRecordings) $("#records-page-column").append($("#records-column"));
-  else $(".phone-column").parentElement.append($("#records-column"));
+  else if (isDialer) $(".phone-column").parentElement.append($("#records-column"));
+  if (isModels) {
+    loadModelSettings();
+    loadDefaultCallContext();
+  }
 }
 
 $("#login-form").addEventListener("submit", signIn);
 $("#phone-form").addEventListener("submit", placeCall);
+$("#ai-call-context").addEventListener("input", () => {
+  state.callContextEdited = true;
+});
+$("#model-settings-form").addEventListener("submit", saveModelSettings);
+$("#save-default-context").addEventListener("click", saveDefaultCallContext);
+$("#llm-provider").addEventListener("change", setModelProviderView);
+$("#openrouter-refresh").addEventListener("click", loadOpenRouterModels);
+$("#ollama-pull-button").addEventListener("click", () => {
+  startModelDownload("/api/models/pull/ollama", $("#ollama-pull-name").value.trim());
+});
+$("#whisper-download-button").addEventListener("click", () => {
+  startModelDownload("/api/models/pull/whisper", $("#whisper-model").value);
+});
+document.querySelectorAll("[data-download-voice]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const language = button.dataset.downloadVoice;
+    startModelDownload("/api/models/pull/voice", $(`#voice-${language}`).value);
+  });
+});
 $("#connect-button").addEventListener("click", connectPhone);
 $("#hangup-button").addEventListener("click", hangupCall);
 $("#answer-button").addEventListener("click", answerCall);
@@ -728,8 +1227,13 @@ document.addEventListener("keydown", (event) => {
 setSipStatus("Phone offline");
 if (state.token) {
   $("#login-modal").classList.add("hidden");
+  loadDefaultCallContext();
   loadRecordings();
 } else {
   showLogin();
 }
 window.setInterval(loadRecordings, 8000);
+window.setInterval(() => void loadLiveAIDebug(), 1000);
+window.setInterval(() => {
+  if (state.token && !$("#models-view").classList.contains("hidden")) loadModelSettings();
+}, 5000);

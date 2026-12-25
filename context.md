@@ -38,7 +38,9 @@ Typical AI call path:
 2. Asterisk answers, starts `MixMonitor`, creates a call UUID, and connects
    the channel to AudioSocket at `127.0.0.1:9092`.
 3. The AI bot receives caller audio, detects speech, transcribes it, queries
-   the local Ollama model, synthesizes speech with Piper, and sends audio back.
+   the configured AI model, synthesizes speech with Piper, and sends audio back.
+   If generation takes longer than one second, it plays a short filler in the
+   detected or configured response language before sending the answer.
 4. When the call ends, Asterisk closes the recording and creates a `.done`
    marker. The web transcription worker processes completed recordings.
 
@@ -81,12 +83,60 @@ Vite and SIP.js. It includes:
 - Recording playback/download, transcript display/search, and call history.
 - A receive-only audio offer for calls that will be transferred to the bot;
   this avoids requiring microphone access for those outgoing handoff calls.
+- An AI Models page for selecting and downloading Ollama, Whisper, and Piper
+  models, or selecting a free-tier OpenRouter language model.
+- An optional per-call AI context field on the phone desk, carried through
+  Asterisk to the bot for the matching call.
 
 `web/app.py` protects recording/transcript APIs with bearer-token sessions
 (eight-hour lifetime) and limits repeated login attempts. It polls for WAV
 files with completion markers and transcribes them locally with CPU
 `faster-whisper`. The SQLite database and model data are stored in Docker
 volumes.
+
+The AI Models page uses authenticated APIs in `web/app.py`. LLM provider and
+model choices, Whisper model, English/Hindi Piper voices, and independently
+enabled English/Hindi AI response languages are stored in the shared SQLite
+`model_settings` table. At least one response language must be enabled. Whisper
+continues detecting caller language; with both response languages enabled, the
+bot preserves its language-matching behavior, while a single enabled language
+constrains both generated replies and voice selection. The bot reads these
+settings for new speech turns; the web transcription worker reloads Whisper
+when its selection changes. The page can start background downloads for
+Ollama, Whisper, and Piper assets, which persist in their Docker volumes.
+Download-job status is in-memory and is reset if the web container restarts.
+
+OpenRouter's catalog is fetched on demand and filtered to models whose current
+prompt and completion prices are both zero. Its API key is Fernet-encrypted in
+SQLite with `MODEL_CONFIG_KEY`, generated in the ignored `data/model.env` by
+`scripts/setup-web.sh` and shared with the bot. When OpenRouter is selected,
+caller transcripts are sent to that external provider; use Ollama to keep
+language-model processing local.
+
+The phone desk assigns a UUID to each AI-directed outgoing call and sends it in
+a custom INVITE header. If a context prompt is present, the authenticated web
+API stores it under that UUID for at most five minutes; the prompt text itself
+stays off SIP signaling. The dialplan inherits the UUID across a handoff and
+uses it as the AudioSocket and AI-recording UUID. The bot consumes a matching
+context prompt from shared SQLite once and adds it to the system message.
+Expired or unused prompts are deleted by the web worker. With OpenRouter
+selected, this context is also included in the external model request.
+
+For debugging, the bot stores each model request's full message list and
+response in `ai_call_turns`, keyed to the AI recording's UUID filename. The
+bot marks a call active and stores each prompt before sending it to the model,
+then updates the turn with the response or error. The authenticated recording
+detail API lets both the live Phone Desk panel and call-history view poll these
+turns. Prompts can contain transcripts and call context; they remain in the
+local shared SQLite database, while OpenRouter requests are also sent to its
+service when that provider is selected.
+
+An editable persistent default is stored as `default_call_context` in
+`model_settings` and exposed under AI Models. It pre-fills each new phone-desk
+call. One-call edits do not change the default; clearing and saving the default
+disables prefill. The built-in default asks for the caller's name and a short,
+friendly story of 200 words or fewer. Existing databases still using the
+previous built-in default are migrated at startup; custom defaults are kept.
 
 ## Ports and network exposure
 
@@ -143,6 +193,11 @@ web-ui`.
   change them before exposing the PBX beyond a trusted LAN.
 - Dashboard credentials and the private key are generated under `data/` and
   are git-ignored. Do not commit them.
+- `data/model.env` contains the encryption key for the saved OpenRouter API
+  key. Keep it private and backed up with the SQLite database; losing it
+  prevents decryption of that key.
+- Selecting OpenRouter sends caller transcripts to an external service.
+  Review its current terms and privacy practices before enabling it.
 - The HTTPS certificate is self-signed and must be trusted on the browser
   device. A certificate warning can prevent secure browser media/WSS APIs.
 - AudioSocket is loopback-only; do not publish it on a public/LAN interface.
@@ -165,6 +220,12 @@ but a complete live browser call through `1001` and SIP REFER transfer to the
 AI bot has not yet been confirmed end to end. Verify it with a trusted browser
 certificate and an available, answering extension `1001` or `1002`.
 
+The AI model-management implementation adds encrypted OpenRouter key storage,
+free-model catalog lookup, local model downloads, and dashboard controls.
+Build and API validation should be run after changes; live OpenRouter requests,
+model downloads/switches, and call behavior with those switched models require
+separate verification.
+
 ## Repository map
 
 - `README.md` — Setup, certificate trust, dialing, and firewall instructions.
@@ -185,6 +246,7 @@ updated with firewalld rules. The project then gained a local CPU AI bot,
 call recording/transcription, and a browser WebRTC dashboard. Recent work
 added automatic handoff from answered browser-originated extension calls to
 the bot and made those handoff calls receive-only so they can work without a
-browser microphone.
+browser microphone. Current work adds dashboard controls for local and free
+external model selection and downloads.
 
 Worktree changes for this project have not been committed.

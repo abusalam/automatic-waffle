@@ -32,6 +32,16 @@ if [ ! -f "$ROOT/data/web.env" ]; then
     chmod 600 "$ROOT/data/web.env"
 fi
 
+if [ ! -f "$ROOT/data/model.env" ] || ! grep -qE '^MODEL_CONFIG_KEY=.{44}$' "$ROOT/data/model.env"; then
+    MODEL_CONFIG_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+    if [ "${#MODEL_CONFIG_KEY}" -ne 44 ]; then
+        printf 'Could not generate the model encryption key.\n' >&2
+        exit 1
+    fi
+    printf 'MODEL_CONFIG_KEY=%s\n' "$MODEL_CONFIG_KEY" > "$ROOT/data/model.env"
+    chmod 600 "$ROOT/data/model.env"
+fi
+
 printf 'Created local TLS certificate for %s and dashboard credentials.\n' "$LAN_IP"
 printf 'Dashboard login: admin (password is saved in %s/data/web.env)\n' "$ROOT"
 printf 'Trust %s on your browser device, then open https://%s:8443\n' "$CERT_DIR/asterisk.crt" "$LAN_IP"

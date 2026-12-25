@@ -34,6 +34,9 @@ services:
       OLLAMA_URL: http://ollama:11434
       OLLAMA_MODEL: qwen3:0.6b
       MODEL_DIR: /models
+      DATABASE_PATH: /data/calls.sqlite3
+    env_file:
+      - ./data/model.env
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9092), timeout=2).close()"]
       interval: 10s
@@ -42,6 +45,7 @@ services:
       start_period: 10m
     volumes:
       - ai-models:/models
+      - call-data:/data
 
   web-ui:
     build: ./web
@@ -52,6 +56,9 @@ services:
         condition: service_healthy
     env_file:
       - ./data/web.env
+      - ./data/model.env
+    environment:
+      OLLAMA_URL: http://ollama:11434
     ports:
       - "8443:8443"
     volumes:
