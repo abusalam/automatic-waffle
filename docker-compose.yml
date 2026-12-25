@@ -9,3 +9,59 @@ services:
       - ./config/rtp.conf:/etc/asterisk/rtp.conf:ro
       - ./config/pjsip.conf:/etc/asterisk/pjsip.conf:ro
       - ./config/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./config/http.conf:/etc/asterisk/http.conf:ro
+      - ./data/certs:/etc/asterisk/keys:ro
+      - call-recordings:/var/spool/asterisk/monitor
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: asterisk-ai-lab-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+
+  ai-bot:
+    build: ./ai_bot
+    container_name: asterisk-ai-lab-ai-bot
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen3:0.6b
+      MODEL_DIR: /models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9092), timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 10m
+    volumes:
+      - ai-models:/models
+
+  web-ui:
+    build: ./web
+    container_name: asterisk-ai-lab-web-ui
+    restart: unless-stopped
+    depends_on:
+      ai-bot:
+        condition: service_healthy
+    env_file:
+      - ./data/web.env
+    ports:
+      - "8443:8443"
+    volumes:
+      - call-recordings:/recordings:ro
+      - call-data:/data
+      - ai-models:/models
+      - ./data/certs:/certs:ro
+
+volumes:
+  ai-models:
+  ollama-models:
+  call-recordings:
+  call-data:
